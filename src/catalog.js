@@ -3,7 +3,7 @@ import { Swords, Orbit, Anvil, Leaf, Ghost, Zap, Waves, Flame, Flower, Wind, Sun
 export const roster = [
   ['ronin', 'Rush Slash', '#ff4425', Swords, 'Close the gap with a fast, sweeping strike.', 'Crescent', 'Send a rising energy blade to intercept a jump.'],
   ['vanta', 'Void Orb', '#9856ef', Orbit, 'Keep your distance and cast an orb across the arena.', 'Gravity Well', 'Pull a nearby opponent into striking range.'],
-  ['brass', 'Piston Smash', '#ffad21', Anvil, 'Punish an opening with a heavy piston blow.', 'Shock Ram', 'Drive forward with an armored shoulder tackle.'],
+  ['brass', 'Piston Smash', '#ffad21', Anvil, 'Punish an opening with a heavy piston blow.', 'Shock Ram', 'Rush forward with a shoulder tackle. A hit can interrupt it.'],
   ['jade', 'Double Kick', '#2cde91', Leaf, 'Chain two close kicks in quick succession.', 'Mantis Fan', 'Toss a high spinning disc. Opponents can duck it.'],
   ['specter', 'Phase Lunge', '#bfd4d9', Ghost, 'Slip forward to strike from just outside punching distance.', 'Phase Rift', 'Send a low rift under a standing guard.'],
   ['volt', 'Arc Bolt', '#ffdf30', Zap, 'Fire a fast bolt to interrupt your opponent.', 'Aftershock', 'Rush in with a knee strike.'],

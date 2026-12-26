@@ -21,7 +21,10 @@ export function createInput({ local, touch, change, pause }) {
     if(!local) mask[0] |= mask[1]
     for (let i=0;i<2;i++) {
       if(!enabled) mask[i]=0
-      latched[i] |= mask[i] & ~pressed[i]
+      const edges=mask[i] & ~pressed[i]
+      latched[i] |= edges
+      if (edges & INPUT.dash) latched[i] |= mask[i] & (INPUT.left | INPUT.right)
+      if (edges & INPUT.kick) latched[i] |= mask[i] & INPUT.down
       const chord=INPUT.down | INPUT.special
       if ((mask[i] & chord) === chord && (pressed[i] & chord) !== chord) latched[i] |= chord
       if (pressed[i] !== mask[i]) {

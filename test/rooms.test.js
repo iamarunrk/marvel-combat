@@ -16,10 +16,14 @@ async function fixture(t, options) {
     dispose()
     server.close()
   })
-  return async () => {
-    const ws = new WebSocket('ws://127.0.0.1:' + server.address().port + '/ws')
+  const host = '127.0.0.1:' + server.address().port
+  return async (options = {}) => {
+    const ws = new WebSocket('ws://' + host + '/ws', { origin: 'http://' + host, ...options })
     const messages = []
-    ws.on('message', data => messages.push(JSON.parse(data)))
+    ws.on('message', (data, binary) => {
+      assert.equal(binary, false)
+      messages.push(JSON.parse(data))
+    })
     await once(ws, 'open')
     return {
       ws, messages,
@@ -193,4 +197,125 @@ test('short down + special input retains the modifier until the simulation step'
     if(match.players[0].action==='skill') return
   }
   assert.fail('Missed short secondary special')
+})
+
+test('same-host and public origins receive identical compressed and plain animation data', async t => {
+  const publicOrigin = 'https://arena.example'
+  const connect = await fixture(t, { publicOrigin })
+  await assert.rejects(connect({ origin: 'https://other.example' }), /403/)
+  const a = await connect({ origin: publicOrigin })
+  const b = await connect({ perMessageDeflate: false })
+  assert.equal(a.ws.extensions, 'permessage-deflate')
+  assert.equal(b.ws.extensions, '')
+  a.send('quick', { id: 'volt' })
+  await a.next('waiting')
+  b.send('quick', { id: 'tide' })
+  await a.next('start')
+  await b.next('start')
+  a.send('ready')
+  b.send('ready')
+  for (let tick = 2; tick <= 12; tick += 2) {
+    const { match } = await a.next('state')
+    assert.deepEqual(match, (await b.next('state')).match)
+    assert.equal(match.tick, tick)
+    for (const p of match.players) {
+      for (const key of ['connected', 'aerial', 'dir', 'vy', 'length', 'low', 'actionTick', 'progress'])
+        assert.ok(Object.hasOwn(p, key), key)
+      assert.equal(Object.hasOwn(p, 'buffer'), false)
+    }
+  }
+})
+
+test('closing quick and private hosts cannot claim another player during the close handshake', async t => {
+  const connect = await fixture(t)
+  for (const type of ['quick', 'host']) {
+    const host = await connect()
+    const fresh = await connect()
+    host.send(type, { id: 'tide' })
+    const { code } = await host.next('waiting')
+    host.ws.pause() // close response deliberately delayed
+    host.ws.send(Buffer.from('binary'))
+    await delay(50)
+    if (type === 'quick') {
+      fresh.send('quick', { id: 'jade' })
+      await fresh.next('waiting')
+    } else {
+      fresh.send('join', { id: 'jade', code })
+      assert.equal((await fresh.next('error')).reason, 'not_found')
+    }
+    const closed = once(host.ws, 'close')
+    host.ws.resume()
+    assert.equal((await closed)[0], 1003)
+    fresh.send('leave')
+    if (type === 'quick') await fresh.next('left')
+  }
+})
+
+test('quick backdash and sweep keep held directions when released between ticks', async t => {
+  const connect = await fixture(t)
+  const a = await connect(), b = await connect()
+  a.send('quick', { id: 'orchid' })
+  await a.next('waiting')
+  b.send('quick', { id: 'ronin' })
+  await a.next('start')
+  await b.next('start')
+  a.send('ready')
+  b.send('ready')
+  while ((await a.next('state')).match.phase === 'intro') {}
+  a.send('input', { mask: B.left })
+  b.send('input', { mask: B.down })
+  await a.next('state')
+  await a.next('state')
+  a.send('input', { mask: B.left | B.dash })
+  a.send('input', { mask: 0 })
+  b.send('input', { mask: B.down | B.kick })
+  b.send('input', { mask: 0 })
+  let dash = false, kick = false
+  for (let i = 0; i < 10; i++) {
+    const { match } = await a.next('state')
+    const [p, q] = match.players
+    if (p.action === 'dash') {
+      assert.equal(p.dir, -1)
+      dash = true
+    }
+    if (q.action === 'kick') {
+      assert.equal(q.low, true)
+      kick = true
+    }
+    if (kick && dash) return
+  }
+  assert.fail('Both short presses must reach the simulation')
+})
+
+test('a jump into the corner keeps the grounded seat facing in and preserves order', async t => {
+  const connect = await fixture(t)
+  const a = await connect(), b = await connect()
+  a.send('quick', { id: 'ronin' })
+  await a.next('waiting')
+  b.send('quick', { id: 'zero' })
+  await a.next('start')
+  await b.next('start')
+  for (const peer of [a, b]) {
+    peer.send('ready')
+    peer.send('input', { mask: B.left })
+  }
+  let jumping = false, overlap = false
+  for (let i = 0; i < 145; i++) {
+    const { match } = await a.next('state')
+    const [left, right] = match.players
+    if (!jumping && left.x === -5 && right.x === -4.28) {
+      a.send('input', { mask: 0 })
+      b.send('input', { mask: B.up | B.left })
+      jumping = true
+    }
+    if (jumping && left.x === right.x) {
+      overlap = true
+      assert.deepEqual([left.facing, right.facing], [1, -1])
+    }
+    if (overlap && right.y === 0) {
+      assert.deepEqual([left.x, right.x], [-5, -4.28])
+      return
+    }
+  }
+  assert.fail('Expected an airborne overlap and landing in the left corner')
 })

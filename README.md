@@ -40,7 +40,7 @@ Both key sets control your own fighter when playing solo or online. Touch contro
 - Try a light hit, kick, special, then a super with a full meter. A blocked hit stops the chain. Specials have a cooldown.
 - The first fighter to win two rounds wins. After three rounds the leader wins, or the match ends in a draw.
 
-Full timing, rules and message formats are in [the combat reference](docs/combat.md).
+Full timing, rules and message formats are in [the combat reference](docs/combat.md). See [the independent play review](docs/review.md) for measured results and limitations.
 
 ## Hosting and rendering
 

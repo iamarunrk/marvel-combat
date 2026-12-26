@@ -6,7 +6,10 @@ import { IDS, INPUT as B, createMatch, step } from '../src/shared/combat.js'
 
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const interval = 1000 / 60
-const tapButtons = B.up | B.dash | B.light | B.heavy | B.kick | B.special | B.super
+const chord = B.down | B.special
+const plain = { binary: false, compress: false }
+const compressed = { binary: false, compress: true }
+const compressionBudget = 96 // equivalent full-rate rooms
 const rounded = n => Math.round(n * 1000) / 1000
 
 // Never expose input buffers, CPU plans, or other simulation internals.
@@ -18,20 +21,23 @@ function snapshot(m, events) {
     actionTick: p.actionTick, cooldown: p.cooldown, low: p.low,
     connected: p.connected, aerial: p.aerial, dir: p.dir, vy: rounded(p.vy), length: p.length
   }))
-  const projectiles = m.projectiles.map(s => ({ ...s, x: rounded(s.x), y: rounded(s.y) }))
+  const projectiles = m.projectiles.length
+    ? m.projectiles.map(s => ({ ...s, x: rounded(s.x), y: rounded(s.y) }))
+    : m.projectiles
   return { phase, round, timer, winner, wins, tick, pause, phaseTick, players, projectiles, events }
 }
 
-function send(c, data) {
+function send(c, data, options = plain) {
   const ws = c.ws
   if (ws.readyState !== WebSocket.OPEN) return
   if (ws.bufferedAmount > 64 * 1024) return ws.terminate()
-  ws.send(data)
+  ws.send(data, options)
 }
 
-function broadcast(room, msg) {
-  const data = JSON.stringify(msg)
-  for (const c of room.clients) send(c, data)
+function broadcast(room, msg, options) {
+  // Encode once, still as a text frame on both sockets.
+  const data = Buffer.from(JSON.stringify(msg))
+  for (const c of room.clients) send(c, data, options)
 }
 
 function error(c, reason) {
@@ -40,9 +46,18 @@ function error(c, reason) {
 
 // Returns a disposer. Non-game upgrade paths remain available to Vite/HMR.
 export function attachRooms(httpServer, { origins, publicOrigin, readyTimeoutMs = 45000 } = {}) {
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 512, perMessageDeflate: false })
+  // Only public match snapshots enter the outgoing compression history.
+  // Peers without the extension continue to receive identical JSON text.
+  const wss = new WebSocketServer({
+    noServer: true, maxPayload: 512,
+    perMessageDeflate: {
+      clientNoContextTakeover: true, serverMaxWindowBits: 11, threshold: 400,
+      zlibDeflateOptions: { level: 1, memLevel: 3, chunkSize: 1024 },
+      zlibInflateOptions: { chunkSize: 1024 }
+    }
+  })
   const friends = new Map(), active = new Set(), clients = new Set()
-  let queued = null, clock = null, due = 0, disposed = false
+  let queued = null, clock = null, due = 0, sequence = 0, disposed = false
 
   function release(room, leaver, reason) {
     if (!room) return
@@ -57,17 +72,26 @@ export function attachRooms(httpServer, { origins, publicOrigin, readyTimeoutMs 
     }
   }
 
-  function simulate(room) {
+  // A close handshake may take seconds. Free the seat before waiting for it.
+  function drop(c, code, reason) {
+    if (code) c.ws.close(code, reason)
+    else c.ws.terminate()
+    release(c.room, c, 'opponent')
+  }
+
+  function simulate(room, stride) {
     const m = room.match
     for (const c of room.clients) {
       room.inputs[c.player] = c.mask | c.taps
       c.taps = 0
     }
     step(m, room.inputs)
-    for (const event of m.events) room.events.push(event)
+    if (m.events.length) room.events.push(...m.events)
     const done = m.phase === 'over'
     if (!(m.tick % 2) || done) {
-      broadcast(room, { type: 'state', match: snapshot(m, room.events) })
+      // Thin compression work across rooms under load, never the snapshots.
+      const encode = (room.slot + (m.tick >> 1)) % stride === 0 ? compressed : plain
+      broadcast(room, { type: 'state', match: snapshot(m, room.events) }, encode)
       room.events.length = 0
     }
     if (done) {
@@ -81,7 +105,11 @@ export function attachRooms(httpServer, { origins, publicOrigin, readyTimeoutMs 
     // Bounded catch-up after event-loop stalls. Rebase instead of spinning indefinitely.
     due = Math.max(due, now - 4 * interval)
     while (due <= now && active.size) {
-      for (const room of active) simulate(room)
+      const stride = Math.ceil(active.size / compressionBudget)
+      for (const room of active) {
+        // A newly ready room must not inherit time owed before its barrier opened.
+        if (due >= room.readyAt) simulate(room, stride)
+      }
       due += interval
     }
     clock = active.size ? setTimeout(pump, Math.max(1, Math.ceil(due - performance.now()))).unref() : null
@@ -103,6 +131,15 @@ export function attachRooms(httpServer, { origins, publicOrigin, readyTimeoutMs 
     }, readyTimeoutMs).unref()
   }
 
+  function available(room) {
+    if (!room) return false
+    const host = room.clients[0]
+    if (host.ws.readyState !== WebSocket.OPEN) release(room, host, 'opponent')
+    else if (performance.now() >= host.expires) drop(host, 4002, 'expired')
+    else return true
+    return false
+  }
+
   function seat(c, msg) {
     const { type, id, stage = 0 } = msg
     if (!IDS.includes(id)) return error(c, 'fighter')
@@ -112,9 +149,9 @@ export function attachRooms(httpServer, { origins, publicOrigin, readyTimeoutMs 
     if (type === 'join') {
       const code = typeof msg.code === 'string' ? msg.code.trim().toUpperCase() : ''
       room = friends.get(code)
-      if (!room) return error(c, 'not_found')
-      if (room.match) return error(c, 'full')
-    } else if (type === 'quick' && queued) {
+      if (room?.match) return error(c, 'full')
+      if (!available(room)) return error(c, 'not_found')
+    } else if (type === 'quick' && available(queued)) {
       room = queued
       queued = null
     } else {
@@ -140,18 +177,21 @@ export function attachRooms(httpServer, { origins, publicOrigin, readyTimeoutMs 
     const now = performance.now()
     c.tokens = Math.min(150, c.tokens + (now - c.last) * .12)
     c.last = now
-    if (--c.tokens < 0) return c.ws.close(1008, 'rate')
-    if (binary) return c.ws.close(1003, 'text_only')
+    if (--c.tokens < 0) return drop(c, 1008, 'rate')
+    if (binary) return drop(c, 1003, 'text_only')
     let msg
     try { msg = JSON.parse(data.toString()) } catch { return error(c, 'json') }
     const room = c.room
     if (msg?.type === 'input') {
       if (!Number.isInteger(msg.mask) || msg.mask < 0 || msg.mask > 2047) return error(c, 'mask')
       if (room?.match && c.ready && room.match.phase !== 'over') {
-        // Latch short presses that begin and end between two simulation steps.
-        c.taps |= msg.mask & ~c.mask & tapButtons
-        const chord = B.down | B.special
-        if ((msg.mask & chord) === chord && (c.mask & chord) !== chord) c.taps |= chord
+        // Mirror local input sampling. A tap can start and finish between ticks,
+        // including when its modifier was already held on the preceding tick.
+        const edges = msg.mask & ~c.mask
+        c.taps |= edges
+        if (edges & B.dash) c.taps |= msg.mask & (B.left | B.right)
+        if (edges & B.kick) c.taps |= msg.mask & B.down
+        if ((msg.mask & chord) === chord && (edges & chord)) c.taps |= chord
         c.mask = msg.mask
       }
       return
@@ -167,9 +207,11 @@ export function attachRooms(httpServer, { origins, publicOrigin, readyTimeoutMs 
         c.ready = true
         if (room.clients.every(peer => peer.ready)) {
           clearTimeout(room.deadline)
+          room.readyAt = now
+          room.slot = sequence++
           active.add(room)
           if (!clock) {
-            due = performance.now() + interval
+            due = now + interval
             clock = setTimeout(pump, Math.ceil(interval)).unref()
           }
         }
@@ -192,7 +234,7 @@ export function attachRooms(httpServer, { origins, publicOrigin, readyTimeoutMs 
     clients.add(c)
     ws.on('pong', () => { c.alive = true })
     ws.on('message', (data, binary) => receive(c, data, binary))
-    ws.on('error', () => ws.terminate())
+    ws.on('error', () => drop(c))
     ws.on('close', () => {
       clients.delete(c)
       release(c.room, c, 'opponent')
@@ -202,8 +244,8 @@ export function attachRooms(httpServer, { origins, publicOrigin, readyTimeoutMs 
   const heartbeat = setInterval(() => {
     const now = performance.now()
     for (const c of clients) {
-      if (!c.alive || c.ws.readyState !== WebSocket.OPEN) c.ws.terminate()
-      else if (now >= c.expires) c.ws.close(4002, 'expired')
+      if (!c.alive || c.ws.readyState !== WebSocket.OPEN) drop(c)
+      else if (now >= c.expires) drop(c, 4002, 'expired')
       else {
         c.alive = false
         c.ws.ping()

@@ -74,3 +74,25 @@ test('releasing a key with a modifier clears held input and leaves shortcuts alo
   }
   assert.deepEqual(changes,[16,0,16,0,16,0])
 })
+
+test('a short sweep or dash retains the previously held direction until sampled', async t=>{
+  const {createInput}=await import('../src/input.js')
+  const previous=globalThis.window
+  globalThis.window=new EventTarget()
+  const controls=createInput({local:true,touch:new EventTarget()})
+  t.after(()=>{controls.dispose(); if(previous)globalThis.window=previous; else delete globalThis.window})
+  const fire=(type,code)=>window.dispatchEvent(Object.assign(new Event(type),{code}))
+  for(const [modifier,move,expected] of [
+    ['KeyA','Space',INPUT.left|INPUT.dash],
+    ['KeyS','KeyH',INPUT.down|INPUT.kick],
+    ['KeyS','KeyT',INPUT.down|INPUT.special]
+  ]){
+    fire('keydown',modifier)
+    controls.sample()
+    fire('keydown',move)
+    fire('keyup',move)
+    fire('keyup',modifier)
+    assert.equal(controls.sample()[0],expected)
+    assert.equal(controls.sample()[0],0)
+  }
+})

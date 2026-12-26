@@ -46,11 +46,15 @@ export async function createSoftware(canvas,stage) {
     indices.set(index.array,start/4)
     let i=data/4
     for(let j=0;j<count;j++){
-      for(const attr of [position,color,normal]) {
-        floats[i++]=attr?.getX(j)??0
-        floats[i++]=attr?.getY(j)??0
-        floats[i++]=attr?.getZ(j)??0
-      }
+      floats[i++]=position.getX(j)
+      floats[i++]=position.getY(j)
+      floats[i++]=position.getZ(j)
+      floats[i++]=color?.getX(j)??0
+      floats[i++]=color?.getY(j)??0
+      floats[i++]=color?.getZ(j)??0
+      floats[i++]=normal?.getX(j)??0
+      floats[i++]=normal?.getY(j)??0
+      floats[i++]=normal?.getZ(j)??0
     }
     const metal=normal?(obj.material.roughness>.5?.15:1):-1
     const shape={data,count,start,n:index.count,metal}

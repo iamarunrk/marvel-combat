@@ -111,14 +111,14 @@ function canChain(from, to) {
   return from === 'light' && (to === 'kick' || to === 'heavy')
 }
 
-function decide(m, i, mask) {
+function decide(m, i, mask, facing) {
   const p = m.players[i]
   const axis = Number(!!(mask & B.right)) - Number(!!(mask & B.left))
   const locked = p.actionTick < p.length
   if (locked && !p.contact) return
   const low = !!(mask & B.down)
   if (!locked) {
-    p.facing = p.x < m.players[1-i].x ? 1 : -1
+    p.facing = facing
     p.low = low && !p.y
     if (!p.y && mask & B.guard) {
       setAction(p, 'guard')
@@ -193,10 +193,10 @@ function motion(p) {
 }
 
 // Resolve body overlap symmetrically, transferring any wall overflow to the other body.
-function separate(a, b) {
+function separate(a, b, previousSide) {
   if (Math.abs(a.y - b.y) > 1.04 || Math.abs(a.x - b.x) >= .72) return
   const middle = Math.max(-4.64, Math.min(4.64, (a.x + b.x) * .5))
-  const sign = a.x === b.x ? a.facing : Math.sign(b.x - a.x)
+  const sign = Math.sign(b.x - a.x) || previousSide
   a.x = middle - sign * .36
   b.x = middle + sign * .36
 }
@@ -442,11 +442,14 @@ export function step(m, inputs) {
   }
   if (a.action !== 'hit' || a.actionTick >= a.length) b.combo = 0
   if (b.action !== 'hit' || b.actionTick >= b.length) a.combo = 0
-  decide(m, 0, first)
-  decide(m, 1, second)
+  // Sample both sides before either walk updates x. During a corner jump the
+  // roots can coincide for several ticks, so retain their last distinct order.
+  m.side = Math.sign(b.x - a.x) || m.side || 1
+  decide(m, 0, first, m.side)
+  decide(m, 1, second, -m.side)
   motion(a)
   motion(b)
-  separate(a, b)
+  separate(a, b, m.side)
 
   // Sample both attack volumes before applying either reaction, allowing trades.
   const hits = []

@@ -1,4 +1,4 @@
-import { Group, Mesh, BufferGeometry, Float32BufferAttribute, Color, Vector3,
+import { Group, Mesh, BufferGeometry, Float32BufferAttribute, Uint16BufferAttribute, Color, Vector3,
   DoubleSide, Float16BufferAttribute, Int16BufferAttribute, DataUtils, MeshStandardMaterial, MeshBasicMaterial } from 'three'
 
 // Dimensions below are local millimetres. Only the baked vertices use these units.
@@ -25,15 +25,22 @@ const palette = [
   [0x2475ff,0x143eaf,0x1d2c49,0xeffaff,0x0afbff,1,.93,.98]
 ]
 
+// Keep only the last matchup's CPU data. No Three objects or mutable actor
+// attributes escape into the templates (the renderer tints player two in place).
+const templates=new Map()
 export function createFighter(id, compact=false) {
-  const index = ids.indexOf(id)
-  if(index < 0) throw new RangeError('Unknown fighter ' + id)
-  const [primary,second,metal,accent,fire,w,waist,m] = palette[index]
-  const [ronin,vanta,brass,jade,specter,volt,tide,cinder,orchid,gale,regent,zero] =
-    ids.map(name=>name===id)
-  const black=0x10121d, dark=0x090911, white=0xf2ede0, steel=0x68748b
-  const fabric=cloth(0x1c1d2a), glow=light(fire), hot=light(shade(fire,3))
-  const root=new Group(), joints={}, buffers=new Map()
+  const index=ids.indexOf(id)
+  if(index<0) throw new RangeError('Unknown fighter ' + id)
+  const key=index*2+Number(!!compact)
+  let parts=templates.get(key)
+  if(parts) templates.delete(key)
+  else {
+    if(templates.size===2) templates.delete(templates.keys().next().value)
+    parts=bake(index,compact)
+  }
+  templates.set(key,parts)
+
+  const root=new Group(), joints={}, geometries=[]
   root.name=id
   const materials=[
     new MeshStandardMaterial({vertexColors:true,side:DoubleSide,roughness:.34,metalness:.42}),
@@ -41,14 +48,98 @@ export function createFighter(id, compact=false) {
     new MeshBasicMaterial({vertexColors:true,side:DoubleSide,toneMapped:false})
   ]
   materials[2].color.multiplyScalar(1.35)
+  for(const {name,parent,x,y,z} of parts){
+    const part=joints[name]=new Group()
+    part.name=name
+    part.position.set(x*.001,y*.001,z*.001)
+    const container=parent?joints[parent]:root
+    container.add(part)
+  }
+  for(const {name,sets} of parts) sets.forEach(({pos,col,idx,normal},i)=>{
+    const g=new BufferGeometry()
+    g.setAttribute('position',new Float32BufferAttribute(pos,3))
+    g.setAttribute('color',new Float16BufferAttribute(col,3))
+    g.setIndex(new Uint16BufferAttribute(idx,1))
+    if(normal) g.setAttribute('normal',new Int16BufferAttribute(normal,3,true))
+    const mesh=new Mesh(g,materials[i])
+    mesh.castShadow=mesh.receiveShadow=i!==2
+    joints[name].add(mesh)
+    geometries.push(g)
+  })
+  function dispose() {
+    geometries.forEach(g=>g.dispose())
+    materials.forEach(m=>m.dispose())
+  }
+  return {root,joints,dispose}
+}
+
+// Area-weighted normals in index order. Preserve Three's float32 rounding
+// before packing, including zero normals on the degenerate pole triangles.
+function packedNormals(p,idx) {
+  const sums=new Float32Array(p.length)
+  for(let i=0;i<idx.length;i+=3){
+    const a=idx[i]*3,b=idx[i+1]*3,c=idx[i+2]*3
+    const x=p[c]-p[b],y=p[c+1]-p[b+1],z=p[c+2]-p[b+2]
+    const u=p[a]-p[b],v=p[a+1]-p[b+1],w=p[a+2]-p[b+2]
+    const nx=y*w-z*v, ny=z*u-x*w, nz=x*v-y*u
+    sums[a]+=nx; sums[a+1]+=ny; sums[a+2]+=nz
+    sums[b]+=nx; sums[b+1]+=ny; sums[b+2]+=nz
+    sums[c]+=nx; sums[c+1]+=ny; sums[c+2]+=nz
+  }
+  const normal=new Int16Array(p.length)
+  for(let i=0;i<p.length;i+=3){
+    const x=sums[i],y=sums[i+1],z=sums[i+2]
+    const k=1/(Math.sqrt(x*x+y*y+z*z)||1)
+    normal[i]=Math.round(Math.fround(x*k)*32767)
+    normal[i+1]=Math.round(Math.fround(y*k)*32767)
+    normal[i+2]=Math.round(Math.fround(z*k)*32767)
+  }
+  return normal
+}
+
+function doubleSize(src){
+  const dst=new src.constructor(src.length*2)
+  dst.set(src)
+  return dst
+}
+
+class Batch {
+  constructor(size) {
+    this.pos=new Float32Array(3*size)
+    this.col=new Uint16Array(3*size)
+    this.idx=new Uint16Array(4*size)
+    this.count=this.used=0
+  }
+  grow(){
+    if(this.count>=65535) throw new RangeError('Fighter part exceeds 16-bit index limit')
+    this.pos=doubleSize(this.pos)
+    this.col=doubleSize(this.col)
+  }
+  triangle(a,b,c){
+    const i=this.used
+    if(i+3>this.idx.length) this.idx=doubleSize(this.idx)
+    this.idx[i]=a; this.idx[i+1]=b; this.idx[i+2]=c
+    this.used=i+3
+  }
+  finish(lit){
+    const pos=this.pos.slice(0,3*this.count), col=this.col.slice(0,3*this.count)
+    const idx=this.idx.slice(0,this.used)
+    return {pos,col,idx,normal:lit?packedNormals(pos,idx):null}
+  }
+}
+
+function bake(index,compact) {
+  const [primary,second,metal,accent,fire,w,waist,m] = palette[index]
+  const [ronin,vanta,brass,jade,specter,volt,tide,cinder,orchid,gale,regent,zero] =
+    ids.map((_,i)=>i===index)
+  const black=0x10121d, dark=0x090911, white=0xf2ede0, steel=0x68748b
+  const fabric=cloth(0x1c1d2a), glow=light(fire), hot=light(shade(fire,3))
+  const joints={}, parts=[]
   // 0 faces forward, 1 faces out along the limb, 2 faces back.
   let view=0, bone, side=1, scale=1, sy=1, batch, rgb
   function joint(name,parent,x,y,z=0) {
-    const g=joints[name]=new Group()
-    g.position.set(x*.001,y*.001,z*.001)
-    g.name=name
-    parent.add(g)
-    buffers.set(g,[])
+    const g=joints[name]={name,parent:parent?.name,x,y,z,sets:[]}
+    parts.push(g)
     use(g)
     return g
   }
@@ -61,80 +152,136 @@ export function createFighter(id, compact=false) {
   const colors=new Map()
   function paint(c) {
     const i=typeof c==='string'?2:c>=0x1000000?1:0
-    batch=buffers.get(bone)[i]??={pos:[],col:[],idx:[]}
+    batch=bone.sets[i]??=new Batch(i===0?1536:i===1?256:64)
     if(!colors.has(c)) colors.set(c,new Color(i===1?c-0x1000000:c))
     rgb=colors.get(c)
   }
-  function vert(p,k=1) {
-    batch.col.push(rgb.r*k,rgb.g*k,rgb.b*k)
-    const x=view===1?p.z:p.x, z=view===1?-p.x:view===2?-p.z:p.z
-    return batch.pos.push(x*scale*side*.001,p.y*sy*.001,z*scale*.001)/3-1
+  let lastColor,lastK,r16,g16,b16
+  function vertex(px,py,pz,k=1) {
+    if(rgb!==lastColor||k!==lastK){
+      r16=DataUtils.toHalfFloat(rgb.r*k)
+      g16=DataUtils.toHalfFloat(rgb.g*k)
+      b16=DataUtils.toHalfFloat(rgb.b*k)
+      lastColor=rgb; lastK=k
+    }
+    const j=batch.count*3
+    if(j===batch.pos.length) batch.grow()
+    batch.col[j]=r16; batch.col[j+1]=g16; batch.col[j+2]=b16
+    const x=view===1?pz:px, z=view===1?-px:view===2?-pz:pz
+    batch.pos[j]=x*scale*side*.001
+    batch.pos[j+1]=py*sy*.001
+    batch.pos[j+2]=z*scale*.001
+    return batch.count++
   }
-  function quad(a,b,c,d) {batch.idx.push(a,b,d,b,c,d)}
-  function bridge(A,B,faceted=false,wrap=true) {
+  function vert(p,k=1) {return vertex(p.x,p.y,p.z,k)}
+  function quad(a,b,c,d) {batch.triangle(a,b,d); batch.triangle(b,c,d)}
+  function bridge(A,B,wrap=true) {
     for(let i=0;i<A.length-(wrap?0:1);i++){
       const j=(i+1)%A.length
-      if(faceted) quad(vert(A[i]),vert(A[j]),vert(B[j]),vert(B[i]))
-      else quad(A[i],A[j],B[j],B[i])
+      quad(A[i],A[j],B[j],B[i])
     }
   }
   function lid(ring,center,k) {
     const h=vert(center,k), r=ring.map(p=>vert(p,k))
-    r.forEach((v,i)=>batch.idx.push(v,r[(i+1)%r.length],h))
+    r.forEach((v,i)=>batch.triangle(v,r[(i+1)%r.length],h))
+  }
+  // The same angular samples are used by every ring of a tube or shell.
+  // Reuse two cross sections per build, including cap vertices with hard normals.
+  const circles=[], sections=[[],[]], indices=[[],[]]
+  function circle(n) {
+    if(!circles[n]){
+      const sin=new Float64Array(n), cos=new Float64Array(n)
+      for(let j=0;j<n;j++){
+        sin[j]=Math.sin(j*tau/n)
+        cos[j]=Math.cos(j*tau/n)
+        for(const row of sections) row[j]??=V(0,0,0)
+      }
+      circles[n]={sin,cos}
+    }
+    return circles[n]
+  }
+  function cap(row,n,x,y,z,k) {
+    const center=vertex(x,y,z,k), first=center+1
+    for(let j=0;j<n;j++){
+      const v=vert(row[j],k)
+      batch.triangle(v,j+1===n?first:v+1,center)
+    }
   }
   // Sculpt a shell from successive cross sections [height, radii X/Z, offset Z/X, point drop].
   function shell(c,rows,n=20,exp=.85,flutes=0) {
     if(compact && n>14 && !flutes) n=12
     paint(c)
-    let last
-    rows.forEach(([y,xr,zr,z=0,x=0,drop=0],i)=>{
-      const r=[],v=[]
-      for(let j=0;j<n;j++) {
-        const a=j*tau/n, f=Math.cos(a), t=Math.sin(a), d=1+(j%2)*flutes
-        const p=V(x+xr*pow(t,exp)*d,y-drop*Math.abs(f)**4,z+zr*pow(f,exp)*d)
-        r.push(p)
-        v.push(vert(p,(i===0?.62:i===1?1.07:1)*(1-.15*Math.abs(t))))
+    const samples=circle(n)
+    let profile=samples[exp]
+    if(!profile){
+      profile=samples[exp]=[]
+      for(let j=0;j<n;j++){
+        const t=samples.sin[j],f=samples.cos[j]
+        profile.push({x:pow(t,exp),z:pow(f,exp),drop:Math.abs(f)**4,k:1-.15*Math.abs(t)})
       }
-      if(last) bridge(last,v)
-      if(!i||i===rows.length-1) lid(r,V(x,y,z),.65)
-      last=v
-    })
+    }
+    for(let i=0;i<rows.length;i++){
+      const [y,xr,zr,z=0,x=0,drop=0]=rows[i]
+      const r=sections[0],v=indices[i%2]
+      const brightness=i===0?.62:i===1?1.07:1
+      v.length=n
+      for(let j=0;j<n;j++){
+        const p=profile[j],d=1+(j%2)*flutes
+        r[j].set(x+xr*p.x*d,y-drop*p.drop,z+zr*p.z*d)
+        v[j]=vert(r[j],brightness*p.k)
+      }
+      if(i) bridge(indices[1-i%2],v)
+      if(!i||i===rows.length-1) cap(r,n,x,y,z,.65)
+    }
   }
   // Swept conduits, tusks, tension folds and optical filaments.
+  const tangent=V(0,0,0),axisU=V(0,0,0),axisV=V(0,0,0)
   function path(c,points,n=8,faceted=false) {
     paint(c)
     if(compact && n>6) n=6
-    const p=points.map(a=>V(...a))
-    let last,u
-    p.forEach((o,i)=>{
-      const t=p[Math.min(i+1,p.length-1)].clone().sub(p[Math.max(i-1,0)]).normalize()
-      if(!u) u=Math.abs(t.z)<.95?V(0,0,1):V(1,0,0)
-      const v=t.clone().cross(u).normalize()
-      u=v.clone().cross(t)
-      const radius=points[i][3]??points[0][3]
-      const r=Array.from({length:n},(_,j)=>o.clone()
-        .addScaledVector(u,Math.cos(j*tau/n)*radius)
-        .addScaledVector(v,Math.sin(j*tau/n)*(points[i][4]??radius)))
-      const row=faceted?r:r.map(pt=>vert(pt))
-      if(last) bridge(last,row,faceted)
-      if(!i||i===p.length-1) lid(r,o,1.1)
-      last=row
-    })
+    const {cos,sin}=circle(n)
+    for(let i=0;i<points.length;i++){
+      const p=points[i],a=points[i?i-1:i],b=points[i+1]||p
+      const t=tangent.set(b[0]-a[0],b[1]-a[1],b[2]-a[2]).normalize()
+      if(!i) {
+        if(Math.abs(t.z)<.95) axisU.set(0,0,1)
+        else axisU.set(1,0,0)
+      }
+      axisV.crossVectors(t,axisU).normalize()
+      axisU.crossVectors(axisV,t)
+      const radius=p[3]??points[0][3],height=p[4]??radius
+      const ring=sections[i%2],row=indices[i%2]
+      row.length=n
+      for(let j=0;j<n;j++){
+        const pt=ring[j].set(p[0],p[1],p[2])
+          .addScaledVector(axisU,cos[j]*radius).addScaledVector(axisV,sin[j]*height)
+        if(!faceted) row[j]=vert(pt)
+      }
+      if(i && faceted) {
+        const prev=sections[1-i%2]
+        for(let j=0;j<n;j++){
+          const k=(j+1)%n
+          quad(vert(prev[j]),vert(prev[k]),vert(ring[k]),vert(ring[j]))
+        }
+      } else if(i) bridge(indices[1-i%2],row)
+      if(!i||i===points.length-1) cap(ring,n,p[0],p[1],p[2],1.1)
+    }
   }
   function oval(c,x,y,z,a,b,d,tilt=0,n=16) {
     paint(c)
-    let last
     const cos=Math.cos(tilt), sin=Math.sin(tilt)
     const rings=compact?3:5
     if(compact && n>10) n=10
-    for(let i=-rings;i<=rings;i++) {
-      const k=i*Math.PI/(rings*2), row=[]
+    const samples=circle(n)
+    for(let i=0;i<=2*rings;i++) {
+      const k=(i-rings)*Math.PI/(rings*2), row=indices[i%2]
+      const sk=Math.sin(k),ck=Math.cos(k),Y=b*sk
+      row.length=n
       for(let j=0;j<n;j++){
-        const X=a*Math.sin(j*tau/n)*Math.cos(k), Y=b*Math.sin(k)
-        row.push(vert(V(x+X*cos-Y*sin,y+X*sin+Y*cos,z+d*Math.cos(j*tau/n)*Math.cos(k)),.92+.2*Math.sin(k)))
+        const X=a*samples.sin[j]*ck
+        row[j]=vertex(x+X*cos-Y*sin,y+X*sin+Y*cos,z+d*samples.cos[j]*ck,.92+.2*sk)
       }
-      if(last) bridge(last,row)
-      last=row
+      if(i) bridge(indices[1-i%2],row)
     }
   }
   // A bevel, a cut edge, and a pitched crown. Corners are ordered around the perimeter.
@@ -145,11 +292,12 @@ export function createFighter(id, compact=false) {
     center.divideScalar(p.length)
     const inner=p.map(v=>v.clone().lerp(center,bevel).add(V(0,0,Math.min(3,depth*.38))))
     const back=p.map(v=>v.clone().add(V(0,0,-depth)))
+    const tip=Array.isArray(rise)?V(...rise):center.clone().add(V(0,0,rise+Math.min(3,depth*.38)))
     p.forEach((v,i)=>{
       const j=(i+1)%p.length
       quad(vert(back[i],.28),vert(back[j],.28),vert(p[j],.7),vert(v,.7))
       quad(vert(v,.88),vert(p[j],.88),vert(inner[j],1.32),vert(inner[i],1.32))
-      batch.idx.push(vert(inner[i]),vert(inner[j]),vert(Array.isArray(rise)?V(...rise):center.clone().add(V(0,0,rise+Math.min(3,depth*.38)))))
+      batch.triangle(vert(inner[i]),vert(inner[j]),vert(tip))
     })
     lid(back,center.add(V(0,0,-depth)),.45)
   }
@@ -168,8 +316,8 @@ export function createFighter(id, compact=false) {
     const ring=[left,[h,k,t+r*.77],right,[h,k,t-r*.77]]
     ring.forEach((pt,i)=>{
       const q=ring[(i+1)%4]
-      batch.idx.push(vert(V(...pt)),vert(V(...q)),vert(V(...a),.48),
-                     vert(V(...q)),vert(V(...pt)),vert(V(...b),1.6))
+      batch.triangle(vert(V(...pt)),vert(V(...q)),vert(V(...a),.48))
+      batch.triangle(vert(V(...q)),vert(V(...pt)),vert(V(...b),1.6))
     })
   }
 
@@ -264,11 +412,11 @@ export function createFighter(id, compact=false) {
       quad(vert(baseRing[i],.25),vert(baseRing[j],.25),vert(middle[j],.75),vert(middle[i],.75))
       quad(vert(middle[i],.75),vert(middle[j],.75),vert(end[j],1.25),vert(end[i],1.25))
       paint(i%2?0xc3faff:c)
-      batch.idx.push(vert(end[i]),vert(end[j]),vert(b,1.7))
+      batch.triangle(vert(end[i]),vert(end[j]),vert(b,1.7))
     }
   }
 
-  const hips=joint('hips',root,0,1000)
+  const hips=joint('hips',null,0,1000)
   const chest=joint('chest',hips,0,145)
   const head=joint('head',chest,0,565,12)
   const shoulder=310*w
@@ -515,7 +663,7 @@ export function createFighter(id, compact=false) {
         if(j===1)a.push([...p.toArray(),2])
         if(j===17)b.push([...p.toArray(),2])
       }
-      if(last)bridge(last,v,false,false)
+      if(last)bridge(last,v,false)
       last=v
     })
     if(trim){path(edge,a);path(edge,b)}
@@ -829,7 +977,7 @@ export function createFighter(id, compact=false) {
         row.push(vert(p,.87+.12*Math.cos(a*9+f*2)))
         if(!j)seam.push([...p.toArray(),8])
       }
-      if(last)bridge(last,row,false,false)
+      if(last)bridge(last,row,false)
       last=row
     }
     path(primary,seam,10)
@@ -1341,33 +1489,6 @@ export function createFighter(id, compact=false) {
     })
   }
 
-  const geometries=[]
-  for(const [part,sets] of buffers) sets.forEach(({pos,col,idx},i)=>{
-    const g=new BufferGeometry()
-    g.setAttribute('position',new Float32BufferAttribute(pos,3))
-    // Preserve dark enamel gradients and overbright bevels with half-float RGB.
-    const color=new Float16BufferAttribute(col.length,3)
-    for(let j=0;j<col.length;j++) color.array[j]=DataUtils.toHalfFloat(col[j])
-    g.setAttribute('color',color)
-    g.setIndex(idx)
-    if(i!==2){
-      g.computeVertexNormals()
-      const src=g.attributes.normal.array, normal=new Int16BufferAttribute(src.length,3,true)
-      for(let j=0;j<src.length;j++) normal.array[j]=Math.round(src[j]*32767)
-      g.setAttribute('normal',normal)
-    }
-    const mesh=new Mesh(g,materials[i])
-    mesh.castShadow=i!==2
-    mesh.receiveShadow=i!==2
-    part.add(mesh)
-    geometries.push(g)
-  })
-  buffers.clear()
-  colors.clear()
-  batch=null
-  function dispose() {
-    geometries.forEach(g=>g.dispose())
-    materials.forEach(m=>m.dispose())
-  }
-  return {root,joints,dispose}
+  for(const part of parts) part.sets=part.sets.map((b,i)=>b.finish(i!==2))
+  return parts
 }
