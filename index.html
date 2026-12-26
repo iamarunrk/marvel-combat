@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#08090e">
+    <title>RIFT — Arena Combat</title>
+    <link rel="icon" href="/mark.svg" type="image/svg+xml">
+    <link rel="preload" href="/atmosphere.webp" as="image">
+    <link rel="preload" href="/fighters/ronin.webp" as="image">
+    <link rel="preload" href="/fighters/zero.webp" as="image">
+  </head>
+  <body>
+    <div id="menu"></div>
+    <main id="battle" hidden>
+      <canvas id="world" aria-label="3D combat arena"></canvas>
+      <div id="hud"></div>
+    </main>
+    <dialog id="modal"></dialog>
+    <div id="notice" role="status" hidden></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

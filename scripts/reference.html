@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Marvel & DC • Historical character index</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:4vw 5vw 6vw;max-width:1240px;color:#1d2432;background:#f7f6ef;font:16px/1.5 system-ui,sans-serif}
+h1{letter-spacing:-.05em;font-size:clamp(34px,5vw,68px);line-height:1;margin:.25em 0}
+small{letter-spacing:.14em;text-transform:uppercase;color:#854427;font-weight:750}
+p{max-width:85ch;color:#52535b}header,footer{border-top:3px solid;padding-top:16px}
+nav,.tools{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:22px 0}
+input,button,select{background:white;border:1px solid #aaacb2;font:inherit;padding:10px 13px;border-radius:5px;color:inherit}
+input{flex:1;min-width:190px}button{cursor:pointer;background:#202b41;color:#fff;border-color:#202b41}button:disabled{opacity:.4}
+button:hover:enabled{background:#324767}output{flex:1;min-width:180px;font-weight:700}
+a{color:#36528d;text-underline-offset:3px}
+table{width:100%;border-collapse:collapse;background:white;text-align:left}
+td,th{padding:11px 15px;border-bottom:1px solid #d8d8d9}
+th{background:#202b41;color:white;font-size:.85em}
+td:first-child{color:#b33030;font-weight:bold}tr.dc td:first-child{color:#2657af}td:nth-child(2){font-weight:600}
+@media(max-width:620px){body{font-size:14px}td,th{padding:10px 5px}td:nth-child(4),th:nth-child(4){display:none}nav button{padding:9px}input{flex-basis:100%}}
+</style></head>
+<body><header><small>Comics archive · 2014 snapshot</small>
+<h1>Marvel &amp; DC character index</h1>
+<p>Search <strong>23,271 historical records</strong> across Marvel (16,376) and DC (6,895). Alternate identities and timelines can have separate entries. Newer characters and many screen versions are outside this archive.</p></header>
+<div class="tools"><input type="search" aria-label="Find character" placeholder="Search a name or alias"><select aria-label="Publisher"><option value="">Both publishers</option><option>Marvel</option><option>DC</option></select>
+<select aria-label="Order" id="sort"><option>Most appearances</option><option>Name A–Z</option><option>Earliest debut</option></select><button id="download">Save CSV</button></div>
+<nav><output aria-live="polite"></output><button id="prev">Previous</button><button id="next">Next</button></nav>
+<table><thead><tr><th>Publisher</th><th>Archive entry</th><th>Debut</th><th>Appearances</th><th>Reference</th></tr></thead><tbody></tbody></table>
+<footer><strong>Scope and credits</strong><p>Adapted from <a href="https://github.com/fivethirtyeight/data/tree/master/comic-characters">FiveThirtyEight’s Comic Characters data</a> under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. The source compiled fan-maintained Marvel and DC Wikia records in August–October 2014. Counts reflect September 2014. Missing fields are marked with a dash. The index selects fields, cleans escaped quotes, excludes the DC test record GenderTest, and adds some aliases for searching. Community pages may have moved or changed since collection.</p></footer>
+<script>
+const records=/*DATA*/[]
+const alias={'Henry Pym':'Ant-Man Hank Pym Giant-Man','Scott Lang':'Ant-Man','Victor von Doom':'Doctor Doom','Ororo Munroe':'Storm X-Men','Scott Summers':'Cyclops X-Men','Wolverine':'Logan X-Men','Jean Grey':'Phoenix X-Men','Charles Xavier':'Professor X X-Men','Reed Richards':'Mr Fantastic','Susan Storm':'Invisible Woman','Benjamin Grimm':'Thing','Jonathan Storm':'Human Torch','Clinton Barton':'Hawkeye','Matthew Murdock':'Daredevil','Stephen Strange':'Doctor Strange','Wanda Maximoff':'Scarlet Witch','Natalia Romanova':'Black Widow','Carol Danvers':'Captain Marvel','Richard Grayson':'Robin Nightwing','Alexander Luthor':'Lex Luthor','Victor Stone':'Cyborg','Henry McCoy':'Beast X-Men','Robert Drake':'Iceman X-Men','Kurt Wagner':'Nightcrawler X-Men','Piotr Rasputin':'Colossus X-Men'}
+const $=s=>document.querySelector(s)
+const clean=s=>s.toLowerCase().replace(/[^a-z0-9]/g,'')
+const names=records.map(r=>clean(r[1]+' '+(alias[r[1].split(' (')[0]]||'')))
+const url=r=>'https://'+r[0].toLowerCase()+'.fandom.com/wiki/Special:Redirect/page/'+r[4]
+let page=0,rows=[]
+function filter(){
+ const q=clean($('input').value),p=$('select').value
+ rows=records.filter((r,i)=>(!p||r[0]===p)&&names[i].includes(q))
+ if($('#sort').selectedIndex===1)rows.sort((a,b)=>a[1].localeCompare(b[1]))
+ if($('#sort').selectedIndex===2)rows.sort((a,b)=>(+a[2]||9999)-(+b[2]||9999))
+ page=0
+ render()
+}
+function render(){
+ const body=$('tbody'),start=page*50,end=Math.min(start+50,rows.length)
+ body.replaceChildren()
+ for(const r of rows.slice(start,end)){
+  const tr=body.insertRow()
+  if(r[0]==='DC')tr.className='dc'
+  for(const text of r.slice(0,4))tr.insertCell().textContent=text||'—'
+  const link=document.createElement('a')
+  link.href=url(r);link.textContent='Wiki ↗';link.target='_blank';link.rel='noopener noreferrer';tr.insertCell().append(link)
+ }
+ $('output').textContent=rows.length?(start+1)+'–'+end+' of '+rows.length.toLocaleString('en-US'):'No matches'
+ $('#prev').disabled=page===0;$('#next').disabled=end===rows.length
+}
+$('#prev').onclick=()=>{page--;render()}
+$('#next').onclick=()=>{page++;render()}
+$('#download').onclick=()=>{
+ const csv=[['Publisher','Name','Debut','Appearances in 2014 snapshot','Wiki'],...rows.map(r=>[...r.slice(0,3),r[3]||'',url(r)])]
+ const contents=csv.map(row=>row.map(v=>'"'+String(v).replace(/^[=+@-]/,"'$&").replaceAll('"','""')+'"').join(',')).join('\r\n')
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([contents],{type:'text/csv;charset=utf-8'}));a.download='comic-character-index.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
+}
+document.addEventListener('input',filter);filter()
+</script></body></html>

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.context/
+.DS_Store
+*.log
+coverage/
+src/software/raster.wasm
