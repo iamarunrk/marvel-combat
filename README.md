@@ -63,6 +63,6 @@ Browser tests need Chrome or Chromium. Set `CHROME_PATH` if auto-detection fails
 ## References
 
 - [Character archive](docs/characters.html) with a CSV export. The archive adapts [FiveThirtyEight’s 2014 comics data](https://github.com/fivethirtyeight/data/tree/master/comic-characters) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Run `python3 scripts/reference-index.py` to rebuild. This historical snapshot includes variants and excludes the DC test row.
-- [Illustrated character directory](docs/character-guide.md) and [Spider-Man screen timeline](docs/spider-man-screen.md).
+- [Illustrated character directory](docs/character-guide.md), [Spider-Man screen timeline](docs/spider-man-screen.md), and [equipment histories for five heroes](docs/hero-equipment.md).
 - [Comics, powers and combat research](docs/research.md), [screen continuity guide](docs/multiverse.md), and [Avengers and DC catalog](docs/screen-guide.md).
 - Three.js for 3D rendering, Lucide for interface icons, and self-hosted Anton, Barlow and Barlow Condensed fonts from Fontsource. Sounds are synthesized in the browser. No external art or music requests are made during play.
