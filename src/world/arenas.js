@@ -1,4 +1,4 @@
-import { createAshfall } from './ashfall.js'
+import { createAshfall, clipSet } from './ashfall.js'
 import * as T from 'three'
 import {noiseField, paintSky, seed} from './skies.js'
 
@@ -20,7 +20,8 @@ function batch(root,stage){
     const col=shade(tint,light).lerp(haze,Math.min(.58,f*f))
     pos.push(...a,...b,...c,...d)
     for(let j=0;j<4;j++)rgb.push(col.r,col.g,col.b)
-    idx.push(i,i+1,i+2,i,i+2,i+3)
+    idx.push(i,i+1,i+2)
+    if(c!==d)idx.push(i,i+2,i+3)
   }
   function panel(x,y,z,w,h,c){
     quad([x-w/2,y-h/2,z],[x+w/2,y-h/2,z],[x+w/2,y+h/2,z],[x-w/2,y+h/2,z],c)
@@ -63,6 +64,7 @@ function batch(root,stage){
     const m=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,fog:false,toneMapped:false,
       ...(tex&&{map:tex,transparent:true,depthWrite:false,blending:T.AdditiveBlending,forceSinglePass:true})})
     const mesh=new T.Mesh(g,m)
+    if(!tex)mesh.renderOrder=2
     root.add(mesh)
     return mesh
   }
@@ -72,26 +74,35 @@ function batch(root,stage){
 function glowMap(){
   const canvas=document.createElement('canvas')
   canvas.width=canvas.height=128
-  const c=canvas.getContext('2d'),g=c.createRadialGradient(64,64,0,64,64,64)
+  const c=canvas.getContext('2d',{willReadFrequently:true}),g=c.createRadialGradient(64,64,0,64,64,64)
   for(const [f,a] of [[0,1],[.08,.83],[.2,.46],[.42,.16],[.68,.044],[1,0]])g.addColorStop(f,'rgba(255,255,255,'+a+')')
   c.fillStyle=g;c.fillRect(0,0,128,128)
   return new T.CanvasTexture(canvas)
 }
 
+// Only CPU pixels are reused. Each scene still owns/disposes its GPU textures.
+// Keep at most one sky for rematches, never one per stage and quality level.
+let lastSky
+const floorPixels=[]
 function surfaceMap({n},low){
-  const size=low?256:512, data=new Uint8Array(size*size*4)
-  const random=seed(80)
-  for(let i=0,p=0;i<size;i++)for(let j=0;j<size;j++){
-    let x=j/size*4,y=i/size*4
-    let sum=0,grain=0,crag=0
-    for(let m=4;m<=256;m*=2,x*=2,y*=2){
-      const a=n(x,y,m-1)-.5
-      sum+=a*(4/m)**.65;grain+=a*(m/256)**.25;crag+=Math.abs(a)*(4/m)**.43
+  const size=low?256:512
+  let data=floorPixels[+low]
+  if(!data){
+    const random=seed(80),weights=[]
+    for(let m=4;m<=256;m*=2)weights.push([(4/m)**.65,(m/256)**.25,(4/m)**.43])
+    data=floorPixels[+low]=new Uint8Array(size*size*4)
+    for(let i=0,p=0;i<size;i++)for(let j=0;j<size;j++){
+      let x=j/size*4,y=i/size*4
+      let sum=0,grain=0,crag=0
+      for(let m=4,l=0;m<=256;m*=2,x*=2,y*=2,l++){
+        const a=n(x,y,m-1)-.5,w=weights[l]
+        sum+=a*w[0];grain+=a*w[1];crag+=Math.abs(a)*w[2]
+      }
+      data[p++]=Math.max(0,Math.min(255,127+sum*196))
+      data[p++]=Math.max(0,Math.min(255,127+grain*135))
+      data[p++]=Math.min(255,crag*178)
+      data[p++]=random()*256
     }
-    data[p++]=Math.max(0,Math.min(255,127+sum*196))
-    data[p++]=Math.max(0,Math.min(255,127+grain*135))
-    data[p++]=Math.min(255,crag*178)
-    data[p++]=random()*256
   }
   const map=new T.DataTexture(data,size,size)
   map.wrapS=map.wrapT=T.RepeatWrapping
@@ -200,6 +211,7 @@ function courtyard(root,stage,noise,sky,time){
   }
   const floor=new T.Mesh(new T.PlaneGeometry(28,10),m)
   floor.rotation.x=-pi/2;floor.position.z=1.85;floor.receiveShadow=true
+  floor.renderOrder=1
   root.add(floor)
 }
 
@@ -222,22 +234,28 @@ function lighting(root,stage,low){
 }
 
 export function createArena(scene,index,quality='high'){
-  if(index===3) return createAshfall(scene,quality)
+  if(index===3){lastSky=null;return createAshfall(scene,quality)}
   const low=quality==='low', root=new T.Group(), time={value:0}, animate=[]
   const oldFog=scene.fog, oldBG=scene.background
   const fog=new T.FogExp2([0xd05445,0x363368,0x9877ce][index],.012)
   root.name=['Ember Gate','Neon Heights','Starfall'][index]
   const field=noiseField(), glow=glowMap(), noise=surfaceMap(field,low)
-  const sky=new T.CanvasTexture(paintSky(index,low,field))
+  if(lastSky?.index!==index||lastSky.low!==low){
+    lastSky=null
+    lastSky={index,low,canvas:paintSky(index,low,field)}
+  }
+  const sky=new T.CanvasTexture(lastSky.canvas)
   sky.colorSpace=T.SRGBColorSpace
   const dome=new T.Mesh(new T.PlaneGeometry(68,34),new T.MeshBasicMaterial({map:sky,toneMapped:false,fog:false}))
+  // Let the opaque actors, floor and set fill depth before sampling the sky.
+  dome.renderOrder=4
   dome.position.set(0,1.35,-32);root.add(dome)
   const key=lighting(root,index,low)
   courtyard(root,index,noise,sky,time)
   const set=batch(root,index), lights=batch(root,index)
   const ctx={time,noise,...set,halo:lights.halo,root,animate,low,r:seed(727),glow,index}
   ;[ember,neon,starfall][index](ctx)
-  distress(set.finish(),index,noise);lights.finish(glow)
+  distress(clipSet(set.finish()),index,noise);lights.finish(glow)
   weather(ctx)
   scene.fog=fog;scene.background=fog.color;scene.add(root)
   return {
@@ -400,6 +418,7 @@ function ember({box,panel,quad,pole,beam,halo,r,low,root}){
     maple(d*9.27,-2.92,-9.18,.73)
   }
   const canopy=leaves.finish(mapleTexture())
+  canopy.renderOrder=3
   Object.assign(canopy.material,{transparent:false,blending:T.NormalBlending,alphaTest:.37,alphaToCoverage:true,depthWrite:true})
   canopy.material.map.colorSpace=T.SRGBColorSpace
   canopy.material.addEventListener('dispose',()=>canopy.material.map.dispose())
@@ -417,7 +436,7 @@ function ember({box,panel,quad,pole,beam,halo,r,low,root}){
 function mapleTexture(){
   const canvas=document.createElement('canvas')
   canvas.width=canvas.height=512
-  const c=canvas.getContext('2d'),r=seed(149)
+  const c=canvas.getContext('2d',{willReadFrequently:true}),r=seed(149)
   for(let j=0;j<42;j++){
     const t=turn*r(),rad=176*Math.sqrt(r())
     const x=256+rad*cos(t),y=255+rad*sin(t)
@@ -594,7 +613,8 @@ function neon({box,quad,panel,beam,pole,halo,r,low,root,animate,glow}){
 function weather({root,index,low,time,r}){
   const geom=new T.InstancedBufferGeometry()
   const count=(low?[48,720,140]:[115,2200,380])[index]
-  const seeds=Float32Array.from({length:4*count},r)
+  const seeds=new Float32Array(4*count)
+  for(let i=0;i<seeds.length;i++)seeds[i]=r()
   geom.setAttribute('seed',new T.InstancedBufferAttribute(seeds,4))
   geom.instanceCount=count
   const pos=[],idx=[]

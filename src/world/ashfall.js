@@ -14,14 +14,17 @@ function random(seed){
 }
 
 // Tileable turbulent density, billows, and fine grains shared by clouds, fire and surfaces.
-function turbulence(low){
+// Deterministic lookup data is immutable across matches. Retain at most 1.6 MiB
+// of CPU arrays for both quality tiers, never a renderer, material or GPU map.
+const turbulentPixels=[],volumePixels=[]
+function turbulencePixels(w){
   const r=random(78413), lut=Float32Array.from({length:65536},r)
   const n=(x,y,m)=>{
     const i=floor(x),j=floor(y),t=smooth(x-i),u=smooth(y-j)
     const a=i&m,b=(i+1)&m,c=(j&m)*256,d=((j+1)&m)*256
     return lerp(lerp(lut[c+a],lut[c+b],t),lerp(lut[d+a],lut[d+b],t),u)
   }
-  const w=low?256:512, pixels=new Uint8ClampedArray(w*w*4)
+  const pixels=new Uint8ClampedArray(w*w*4)
   for(let i=0,p=0;i<w;i++)for(let j=0;j<w;j++){
     const u=i/w,v=j/w
     let f=0,h=0,amp=.58
@@ -36,7 +39,12 @@ function turbulence(low){
     pixels[p++]=n(u*64,v*64,63)*255
     pixels[p++]=r()*255
   }
-  const tex=new T.DataTexture(new Uint8Array(pixels.buffer),w,w)
+  return new Uint8Array(pixels.buffer)
+}
+function turbulence(low){
+  const w=low?256:512
+  const data=turbulentPixels[+low]??=turbulencePixels(w)
+  const tex=new T.DataTexture(data,w,w)
   tex.wrapS=tex.wrapT=T.RepeatWrapping
   tex.magFilter=T.LinearFilter
   tex.minFilter=T.LinearMipmapLinearFilter
@@ -101,20 +109,27 @@ function sunset({add,material}){
   `)
   const mesh=add(new T.PlaneGeometry(94,39),sky)
   mesh.position.set(0,1,-32)
-  mesh.renderOrder=3
+  mesh.renderOrder=6
 }
 
 // Geometry batches hold independent triangles. Surface normals come from derivatives,
 // so a sheared beam, ripped sheet or chipped slab needs no stored tangent frame.
 function batch(){
-  const positions=[], tint=[], types=[]
-  function tri(a,b,c,color,kind=0){
-    positions.push(a.x,a.y,a.z,b.x,b.y,b.z,c.x,c.y,c.z)
-    for(let i=0;i<3;i++)tint.push(...color)
-    types.push(kind,kind,kind)
+  const positions=[], tint=[], types=[], indices=[]
+  function vertex(p,color,kind){
+    positions.push(p.x,p.y,p.z)
+    tint.push(color[0],color[1],color[2])
+    types.push(kind)
   }
-  function quad(a,b,c,d,col,kind){
-    tri(a,b,c,col,kind);tri(a,c,d,col,kind)
+  function tri(a,b,c,color,kind=0){
+    const i=types.length
+    vertex(a,color,kind);vertex(b,color,kind);vertex(c,color,kind)
+    indices.push(i,i+1,i+2)
+  }
+  function quad(a,b,c,d,col,kind=0){
+    const i=types.length
+    vertex(a,col,kind);vertex(b,col,kind);vertex(c,col,kind);vertex(d,col,kind)
+    indices.push(i,i+1,i+2,i,i+2,i+3)
   }
   function beam(a,b,w,h,col,kind=0,ref=V(0,0,1)){
     const axis=b.clone().sub(a).normalize()
@@ -124,13 +139,22 @@ function batch(){
     const v=u.clone().cross(axis).normalize().multiplyScalar(h*.5)
     const pts=p=>[-1,1,1,-1].map((s,i)=>p.clone().addScaledVector(u,s).addScaledVector(v,i<2?1:-1))
     const l=pts(a),m=pts(b)
-    quad(...l,col,kind);quad(...m,col,kind)
-    for(let i=0;i<4;i++)quad(l[i],l[(i+1)%4],m[(i+1)%4],m[i],col,kind)
+    // Face normals come from fragment derivatives, so all six faces can
+    // share the eight beam corners (previously 36 independent vertices).
+    const k=types.length
+    for(const p of l)vertex(p,col,kind)
+    for(const p of m)vertex(p,col,kind)
+    for(const a of [k,k+4])indices.push(a,a+1,a+2,a,a+2,a+3)
+    for(let i=0;i<4;i++){
+      const a=k+i,b=k+((i+1)%4)
+      indices.push(a,b,b+4,a,b+4,a+4)
+    }
   }
   function finish(add,mat){
     const g=new T.BufferGeometry()
     for(const [name,attr,size] of [['position',positions,3],['pigment',tint,3],['kind',types,1]])
       g.setAttribute(name,new T.Float32BufferAttribute(attr,size))
+    g.setIndex(indices)
     return add(g,mat)
   }
   return {tri,quad,beam,finish}
@@ -162,7 +186,11 @@ function alloy({material}){
       vec3 wear=soot(p*vec2(.271,.063));
       vec3 plane=abs(n);
       vec2 projection=plane.y>max(plane.x,plane.z)?loc.xz:(plane.x>plane.z?loc.zy:loc.xy);
-      vec3 strata=texture2D(stone,projection*.56).rgb;
+      // No anisotropic PBR lookup on steel, glass, cables or emissive cells.
+      vec2 uv=projection*.56;
+      vec2 dx=dFdx(uv),dy=dFdy(uv);
+      vec3 strata=vec3(0.);
+      if(surface>.5&&surface<1.5) strata=textureGrad(stone,uv,dx,dy).rgb;
       vec3 chip=soot(projection*1.74);
       n=normalize(n+.32*(chip-.5));
       float top=max(0.,n.y);
@@ -251,12 +279,13 @@ function cells(r){
 }
 
 function crust({add,contact,stone,normal,rough,noise,r,time,material,low}){
-  const pos=[],data=[],uv=[]
+  const pos=[],data=[],uv=[],slabs=[]
   const put=([x,y,z,ao,heat,base])=>{
     pos.push(x,y,z);data.push(ao,heat,base);uv.push(x*.41,-z*.41)
   }
   const tri=(a,b,c)=>{put(a);put(b);put(c)}
   for(const {x,z,poly} of cells(r)){
+    slabs.push({x,start:pos.length/3})
     const edge=clamp((abs(z)-.45)*.53)
     const height=(r()-.55)*(.006+edge**2*.049)-max(0,-z-2.7)*.12
     const tilt=(r()-.5)*edge*.083
@@ -313,13 +342,34 @@ function crust({add,contact,stone,normal,rough,noise,r,time,material,low}){
         outgoingLight+=vec3(.17,.031,.002)*heat*sq(1.-vColor.r);
         #include <opaque_fragment>`)
   }
-  add(geometry,m).receiveShadow=true
+  const floorMesh=add(geometry,m)
+  floorMesh.receiveShadow=true
+  floorMesh.renderOrder=1
+  const bands=[]
+  for(let i=0;i<slabs.length;i++){
+    const slab=slabs[i],end=slabs[i+1]?.start??pos.length/3
+    const column=floor(slab.x)
+    let last=bands.at(-1)
+    if(last?.column!==column){
+      last={column,start:slab.start,box:new T.Box3()}
+      bands.push(last)
+    }
+    last.end=end
+    const bounds=last.box
+    for(let k=slab.start*3;k<end*3;k+=3){
+      bounds.min.x=min(bounds.min.x,pos[k]);bounds.max.x=max(bounds.max.x,pos[k])
+      bounds.min.y=min(bounds.min.y,pos[k+1]);bounds.max.y=max(bounds.max.y,pos[k+1])
+      bounds.min.z=min(bounds.min.z,pos[k+2]);bounds.max.z=max(bounds.max.z,pos[k+2])
+    }
+  }
+  trimRange(floorMesh,bands)
   const lava=add(new T.PlaneGeometry(27,12),material(worldVertex,`
     varying vec3 loc;
     void main(){
       float f=eddy(loc.xz*.43+vec2(.0,sec*.025));
       gl_FragColor=vec4(vec3(.41,.021,.001)*smoothstep(.23,.72,f),1.);
     `))
+  lava.renderOrder=2
   lava.rotation.x=-PI/2
   lava.position.set(0,-.154,2)
 }
@@ -373,16 +423,16 @@ export function createAshfall(scene,quality='high'){
   sunset(ctx)
   const horizon=batch()
   ranges({...ctx,set:horizon})
-  horizon.finish(add,metal).renderOrder=2
+  clipSet(horizon.finish(add,metal)).renderOrder=5
   crust({...ctx,r:random(4109)})
   ctx.fires=[];ctx.smoke=[]
   skyline(ctx)
   orbital(ctx)
-  ctx.set.finish(add,metal).renderOrder=1
+  clipSet(ctx.set.finish(add,metal)).renderOrder=4
   ctx.set=batch()
   foundry(ctx)
   wreck(ctx)
-  ctx.set.finish(add,metal)
+  clipSet(ctx.set.finish(add,metal)).renderOrder=3
   delete ctx.set
   ctx.volume=volumeField(low)
   haze(ctx)
@@ -536,24 +586,38 @@ function orbital({set,r,low,fires,smoke}){
 
 // Convect a periodic 3D density field through each local plume. The same field
 // sampled toward the sun estimates how much of the rim light reaches a parcel.
-function volumeField(low){
-  const w=low?32:64, r=random(922)
-  const data=new Uint8Array(w*w*w)
-  const f=new Float32Array(data.length)
+function volumeData(w){
+  const r=random(922)
+  const data=new Uint8Array(w*w*w),f=new Float32Array(data.length)
   let gain=147
   for(let k=4;k<=w;k*=2){
-    const a=Float32Array.from({length:k*k*k},()=>r()-.5)
-    const sample=(x,y,z)=>a[x%k+k*(y%k+k*(z%k))]
-    for(let z=0,i=0;z<w;z++)for(let y=0;y<w;y++)for(let x=0;x<w;x++,i++){
-      const X=x*k/w,Y=y*k/w,Z=z*k/w
-      const l=floor(X),m=floor(Y),n=floor(Z)
-      const u=smooth(X-l),v=smooth(Y-m),q=smooth(Z-n)
-      const at=b=>lerp(lerp(sample(l,m,b),sample(l+1,m,b),u),lerp(sample(l,m+1,b),sample(l+1,m+1,b),u),v)
-      f[i]+=lerp(at(n),at(n+1),q)*gain
+    const a=new Float32Array(k*k*k)
+    for(let j=0;j<a.length;j++)a[j]=r()-.5
+    // All three axes use the same lattice. Precompute wrapped neighbours
+    // and cubic weights once per coordinate, instead of per voxel corner.
+    const lo=[],hi=[],frac=[]
+    for(let j=0;j<w;j++){
+      const u=j*k/w,l=floor(u)
+      lo.push(l);hi.push((l+1)&(k-1));frac.push(smooth(u-l))
+    }
+    for(let z=0,i=0;z<w;z++)for(let y=0;y<w;y++){
+      const u=(lo[z]*k+lo[y])*k,v=(lo[z]*k+hi[y])*k
+      const h=(hi[z]*k+lo[y])*k,j=(hi[z]*k+hi[y])*k
+      for(let x=0;x<w;x++,i++){
+        const l=lo[x],m=hi[x],t=frac[x]
+        const b=lerp(lerp(a[u+l],a[u+m],t),lerp(a[v+l],a[v+m],t),frac[y])
+        const c=lerp(lerp(a[h+l],a[h+m],t),lerp(a[j+l],a[j+m],t),frac[y])
+        f[i]+=lerp(b,c,frac[z])*gain
+      }
     }
     gain*=.58
   }
   for(let i=0;i<data.length;i++)data[i]=255*clamp(.5+f[i]/222)
+  return data
+}
+function volumeField(low){
+  const w=low?32:64
+  const data=volumePixels[+low]??=volumeData(w)
   const tex=new T.Data3DTexture(data,w,w,w)
   tex.format=T.RedFormat
   tex.wrapR=tex.wrapT=tex.wrapS=T.RepeatWrapping
@@ -617,16 +681,17 @@ function haze(ctx){
       float opacity=0.;
       vec3 sum=vec3(0.);
       const int N=${low?1:8};
-      float jitter=.5;
+
       for(int i=0;i<N;i++){
-        float z=(float(i)+.5+.59*(jitter-.5))/float(N)*2.-1.;
+        float z=(float(i)+.5)/float(N)*2.-1.;
         vec3 uv=v+vec3(.08*fine,.13*fine,z*.294);
         float a=texture(density,uv).r;
         float b=texture(density,uv*2.86+.08*a+sec*.02).r;
         float d=a+.43*(b-.5)+.34*(fine-.5);
         float profile=1.-(sq(p.x/width)+z*z);
         float rho=sat((d-.59)*2.48+profile*.76)*edge;
-        float light=texture(density,uv+vec3(-.071,.07,-.14)).r;
+        if(rho<=0.)continue;
+        float light=textureLod(density,uv+vec3(-.071,.07,-.14),0.).r;
         float shadow=exp(-max(0.,light-.31)*5.-1.5*rho);
         float extinction=1.-exp(-5.3*rho/float(N));
         vec3 col=vec3(.005,.008,.016)*(.54+a)+vec3(.17,.068,.034)*shadow*(.47+fine);
@@ -695,7 +760,7 @@ function haze(ctx){
 function contactMap(){
   const canvas=document.createElement('canvas')
   canvas.width=1024;canvas.height=512
-  const c=canvas.getContext('2d')
+  const c=canvas.getContext('2d',{willReadFrequently:true})
   c.fillStyle='#000';c.fillRect(0,0,1024,512);c.scale(51.2,51.2)
   c.globalCompositeOperation='lighter'
   function mark(x,z,w,heat=false){
@@ -873,6 +938,7 @@ function suspension({add,motion,r,low},metal){
       shard(b,r,p,s,s*(.6+r()),s*.79,4)
     }
     const mesh=b.finish(add,metal),seed=r()*8
+    mesh.renderOrder=2
     motion.push(t=>{
       mesh.position.set(x+.119*sin(t*.52+seed),y+.225*cos(t*.69+seed),z+.21*sin(t*.42))
       mesh.rotation.set(.19*sin(t*.5+seed),seed+.22*t,.28*sin(t*.31+seed)+seed)
@@ -885,7 +951,9 @@ function cinders({add,r,material,low}){
   g.instanceCount=low?460:1660
   g.setAttribute('position',new T.Float32BufferAttribute([-1,-1,0,1,-1,0,1,1,0,-1,1,0],3))
   g.setIndex([0,1,2,0,2,3])
-  g.setAttribute('seed',new T.InstancedBufferAttribute(Float32Array.from({length:4*g.instanceCount},r),4))
+  const seeds=new Float32Array(4*g.instanceCount)
+  for(let i=0;i<seeds.length;i++)seeds[i]=r()
+  g.setAttribute('seed',new T.InstancedBufferAttribute(seeds,4))
   const m=material(`
     attribute vec4 seed;
     uniform float sec;
@@ -975,4 +1043,48 @@ function wreck({set,low,smoke,fires}){
     }
     if(i%3===1)beam(point(a,.464,-.061),point(b+.04,.464,-.061),.032,.036,hot,3)
   }
+}
+
+// The fighting camera sees a contiguous span of the set. Trim both ends of
+// the index stream without allocating or uploading a new buffer on every pan.
+// Bounds include *all* vertices, so long girders and arbitrary cameras are safe.
+function trimRange(mesh,bands){
+  const frustum=new T.Frustum(),vp=new T.Matrix4()
+  mesh.onBeforeRender=(_,scene,camera)=>{
+    vp.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse).multiply(mesh.matrixWorld)
+    frustum.setFromProjectionMatrix(vp)
+    let left=0,right=bands.length-1
+    while(left<=right&&!frustum.intersectsBox(bands[left].box))left++
+    while(left<=right&&!frustum.intersectsBox(bands[right].box))right--
+    const start=left<=right?bands[left].start:0
+    mesh.geometry.setDrawRange(start,left<=right?bands[right].end-start:0)
+  }
+  return mesh
+}
+
+export function clipSet(mesh){
+  const g=mesh.geometry,idx=g.index.array,pos=g.attributes.position.array
+  const columns=new Map(),point=new T.Vector3()
+  for(let i=0;i<idx.length;i+=3){
+    const a=idx[i]*3,b=idx[i+1]*3,c=idx[i+2]*3
+    const column=floor((pos[a]+pos[b]+pos[c])/3)
+    let part=columns.get(column)
+    if(!part){
+      part={column,box:new T.Box3(),ids:[]}
+      columns.set(column,part)
+    }
+    part.ids.push(idx[i],idx[i+1],idx[i+2])
+    part.box.expandByPoint(point.fromArray(pos,a))
+    part.box.expandByPoint(point.fromArray(pos,b))
+    part.box.expandByPoint(point.fromArray(pos,c))
+  }
+  const bands=Array.from(columns.values()).sort((a,b)=>a.column-b.column)
+  let k=0
+  for(const part of bands){
+    idx.set(part.ids,k)
+    part.start=k
+    part.end=k+=part.ids.length
+    part.ids=null
+  }
+  return trimRange(mesh,bands)
 }

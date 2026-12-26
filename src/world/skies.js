@@ -8,9 +8,13 @@ export function seed(n){
 }
 
 // Periodic value noise, also used to pack the floor's weathering maps.
+// The permutation table is immutable, and the same for every stage.
+let field
 export function noiseField(){
+  if(field)return field
   const random = seed(102)
-  const a = Float32Array.from({length:65536},random)
+  const a=new Float32Array(65536)
+  for(let i=0;i<a.length;i++)a[i]=random()
   function n(x,y,mask=255){
     const i=Math.floor(x), j=Math.floor(y), f=smooth(x-i), g=smooth(y-j)
     const l=i&mask,r=(i+1)&mask,u=(j&mask)<<8,d=((j+1)&mask)<<8
@@ -19,7 +23,7 @@ export function noiseField(){
   function fb(x,y){
     return n(x,y)*.49+n(x*2,y*2)*.25+n(x*4,y*4)*.13+n(x*8,y*8)*.07+n(x*16,y*16)*.04+n(x*32,y*32)*.02
   }
-  return {n,fb}
+  return field={n,fb}
 }
 
 export function paintSky(stage,low,{n,fb}){
@@ -49,15 +53,25 @@ export function paintSky(stage,low,{n,fb}){
   const cloud=document.createElement('canvas')
   const scale=low?2:3, W=cloud.width=w/scale,H=cloud.height=h/scale
   const im=c.createImageData(W,H), pixels=im.data
+  // Keep both 2D surfaces CPU-backed. Mixing backends forces a GPU round trip
+  // when the planet mask is read, or on the first upload of the finished sky.
+  const cyanFalloff=new Float64Array(W),pinkFalloff=new Float64Array(W)
+  if(stage===1)for(let i=0;i<W;i++){
+    const x=(i-W/2)*scale/k
+    cyanFalloff[i]=Math.exp(-Math.abs(x+420)*.0018)
+    pinkFalloff[i]=Math.exp(-Math.abs(x-470)*.002)
+  }
   for(let j=0,p=0;j<H;j++){
     const y=(j-H/2)*scale/k
+    const horizon=Math.exp(-Math.abs(y+15)*.0039)
+    const light=Math.exp(-Math.abs(y-92)*.004)
     for(let i=0;i<W;i++){
       const x=(i-W/2)*scale/k
       const grain=(r()-.5)*6
       let red,green,blue
       if(stage===0){
         const dist=Math.sqrt(x*x+(y+96)*(y+96))
-        const haze=Math.exp(-dist*.00185), horizon=Math.exp(-Math.abs(y+15)*.0039)
+        const haze=Math.exp(-dist*.00185)
         const clouds=fb(x*.002,y*.007+2*n(x*.001,y*.002))
         const wisps=fb(x*.003+14,y*.024+clouds*1.7)
         const vapor=smooth(clamp((clouds*.7+wisps*.3-.47)*5))
@@ -74,7 +88,7 @@ export function paintSky(stage,low,{n,fb}){
       }else if(stage===1){
         const cloud=fb(x*.003,y*.006)
         const band=Math.exp(-Math.abs(y+65+100*(cloud-.5))*.004)
-        const cyan=Math.exp(-Math.abs(x+420)*.0018)*band, pink=Math.exp(-Math.abs(x-470)*.002)*band
+        const cyan=cyanFalloff[i]*band,pink=pinkFalloff[i]*band
         red=10+38*band+101*pink
         green=13+42*band+117*cyan
         blue=42+87*band+56*(cyan+pink)
@@ -85,7 +99,6 @@ export function paintSky(stage,low,{n,fb}){
         const band=Math.exp(-Math.abs(v+.48+1.6*(warp-.5))*2.8)
         const neb=(gas*gas*1.7+warp*.23)*band
         const dust=clamp((gas-.56)*5)*band
-        const light=Math.exp(-Math.abs(y-92)*.004)
         red=12+94*light+203*neb
         green=10+43*light+63*neb+74*dust
         blue=38+119*light+245*neb
@@ -93,7 +106,7 @@ export function paintSky(stage,low,{n,fb}){
       pixels[p++]=red+grain;pixels[p++]=green+grain;pixels[p++]=blue+grain;pixels[p++]=255
     }
   }
-  cloud.getContext('2d').putImageData(im,0,0)
+  cloud.getContext('2d',{willReadFrequently:true}).putImageData(im,0,0)
   c.drawImage(cloud,-1536,-768,3072,1536)
   if(stage===0){
     const fire=c.createLinearGradient(0,-272,0,80)
@@ -201,9 +214,14 @@ export function paintSky(stage,low,{n,fb}){
         const u=i/size*2-1,v=j/size*2-1,d=u*u+v*v
         if(d>1)continue
         const z=Math.sqrt(1-d)
-        const f=fb(u*3,v*3+z)
-        const stripes=fb(u*4+f,v*16+5*u-z*2+2*f)
-        const illum=clamp(.76*u-.58*v-.46*z+.04)*(.55+stripes**2+.22*f)
+        // No cloud sample is needed where the planet is fully in shadow.
+        const daylight=clamp(.76*u-.58*v-.46*z+.04)
+        let illum=0
+        if(daylight>0){
+          const f=fb(u*3,v*3+z)
+          const stripes=fb(u*4+f,v*16+5*u-z*2+2*f)
+          illum=daylight*(.55+stripes**2+.22*f)
+        }
         const rim=Math.pow(d,12)*(.3+illum*2)
         data.data[p]=36+illum*244+rim*191
         data.data[p+1]=21+illum*139+rim*176
