@@ -270,4 +270,4 @@ h1 { font:400 min(3.15vw,5.45vh)/1.2 var(--headline); letter-spacing:.035em; tra
 .identity.active .player b { box-shadow:0 0 14px var(--side); }
 .identity.active .player b::after { content:''; position:absolute; left:50%; top:-.58em; transform:translateX(-50%); border:.3em solid transparent; border-top:.33em solid white; }
 .cell.p1.p2 .flag.right { top:auto; bottom:-3px; }
-.mirror .hero.right img, .mirror .meter.right .avatar { filter:hue-rotate(162deg); }
+.mirror .hero.right img, .mirror .meter.right .avatar, .mirror .score img:last-child { filter:hue-rotate(162deg); }

@@ -86,6 +86,19 @@ try{
   await b.close()
   await menu(a)
   console.log('Passed quick match and tab close')
+  const phone=await open(address,true)
+  await mode(phone,1)
+  await click(phone,'fight')
+  await battle(phone)
+  const gap=await phone.locator('.touch button').evaluateAll(buttons=>{
+    const rects=buttons.map(el=>el.getBoundingClientRect())
+    const half=rects.length/2
+    return Math.min(...rects.slice(0,half).flatMap(p1=>rects.slice(half).map(p2=>
+      Math.hypot(p1.x-p2.x,p1.y-p2.y)-p1.width)))
+  })
+  assert.ok(gap>=4,'Players’ touch targets overlap')
+  await phone.close()
+  console.log('Passed portrait local controls')
   assert.deepEqual(errors,[])
 }finally{
   await browser.close()

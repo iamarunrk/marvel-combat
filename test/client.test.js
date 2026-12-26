@@ -55,3 +55,22 @@ test('timeline never interpolates across rounds or replays an old burst after ta
   timeline.push(n,105)
   assert.equal(timeline.read(106).players[0].x,-3.5)
 })
+
+test('releasing a key with a modifier clears held input and leaves shortcuts alone', async t=>{
+  const {createInput}=await import('../src/input.js')
+  const previous=globalThis.window
+  globalThis.window=new EventTarget()
+  const changes=[]
+  const controls=createInput({local:true,touch:new EventTarget(),change:mask=>changes.push(mask)})
+  t.after(()=>{controls.dispose(); if(previous)globalThis.window=previous; else delete globalThis.window})
+  for(const key of ['metaKey','ctrlKey','altKey']){
+    const fire=(type,modified)=>window.dispatchEvent(Object.assign(new Event(type),{code:'KeyF',[key]:modified}))
+    fire('keydown',false)
+    assert.equal(controls.sample()[0],INPUT.light)
+    fire('keyup',true)
+    assert.equal(controls.sample()[0],0)
+    fire('keydown',true)
+    assert.equal(controls.sample()[0],0)
+  }
+  assert.deepEqual(changes,[16,0,16,0,16,0])
+})

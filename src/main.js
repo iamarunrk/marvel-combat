@@ -83,7 +83,7 @@ function showResult(match,votes=[false,false]) {
   panel='result'
   const ids=game.ids
   const title=match.winner===-1?'Draw':network||selection.mode===0 ?
-    match.winner===game.me?'Victory':'Defeat':fighters[ids[match.winner]].name+' wins'
+    match.winner===game.me?'Victory':'Defeat':'P'+(match.winner+1)+' · '+fighters[ids[match.winner]].name+' wins'
   setDialog(title,`
     <div class="score"><img src="${thumbnail(ids[0])}" alt="${ids[0]}">${match.wins.join(' – ')}<img src="${thumbnail(ids[1])}" alt="${ids[1]}"></div>
     <div class="stack">

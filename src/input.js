@@ -31,7 +31,9 @@ export function createInput({ local, touch, change, pause }) {
     }
   }
   function keyChange(event) {
-    if(!enabled || event.metaKey || event.ctrlKey || event.altKey) return
+    if(!enabled) return
+    // A modifier can be pressed after a combat key. Never drop its release.
+    if(event.type==='keydown' && (event.metaKey || event.ctrlKey || event.altKey)) return
     if (!keyboard.some(map=>map[event.code])) return
     event.preventDefault()
     if (event.repeat) return

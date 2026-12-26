@@ -1,9 +1,7 @@
 import * as THREE from 'three'
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { createFighter } from './actors/models.js'
 import { poseFighter } from './actors/motion.js'
 import { createFX } from './actors/fx.js'
-import { createArena } from './world/arenas.js'
 import { fighters } from './catalog.js'
 
 const clamp=THREE.MathUtils.clamp
@@ -11,23 +9,14 @@ const fov=34
 const tanHalf=Math.tan(fov*Math.PI/360)
 let engine
 
-function init(canvas,force) {
+async function init(canvas,force) {
   const context=canvas.getContext('webgl2',{antialias:true,alpha:false,powerPreference:'high-performance'})
   if (!context) return {software:true}
   const debug=context.getExtension('WEBGL_debug_renderer_info')
   const software=debug && /SwiftShader|llvmpipe|Software/i.test(context.getParameter(debug.UNMASKED_RENDERER_WEBGL))
   if(software && !force) return {software:true}
-  const renderer = new THREE.WebGLRenderer({canvas,context})
-  renderer.toneMapping=THREE.ACESFilmicToneMapping
-  renderer.toneMappingExposure=1.1
-  renderer.outputColorSpace=THREE.SRGBColorSpace
-  renderer.shadowMap.type=THREE.PCFShadowMap
-  const room=new RoomEnvironment()
-  const pmrem=new THREE.PMREMGenerator(renderer)
-  const env=pmrem.fromScene(room,.04)
-  pmrem.dispose()
-  room.dispose()
-  return {renderer,env,software:false,emulated:software}
+  const {createGPU}=await import('./gpu.js')
+  return createGPU(canvas,context,software)
 }
 
 function contactShadow() {
@@ -46,7 +35,7 @@ function contactShadow() {
 
 export async function createWorld(canvas, match, stage, options) {
   const force=options.quality==='high'
-  if(!engine || (engine.software && force)) engine=init(canvas,force)
+  if(!engine || (engine.software && force)) engine=await init(canvas,force)
   const {env}=engine
   const software=engine.software || (engine.emulated && !force)
   const renderer=software
@@ -63,7 +52,7 @@ export async function createWorld(canvas, match, stage, options) {
   scene.environmentIntensity=.68
   if(!software) renderer.shadowMap.enabled=!low
   const camera=new THREE.PerspectiveCamera(fov,1,.07,300)
-  const arena=software?null:createArena(scene,stage,low?'low':'high')
+  const arena=software?null:engine.createArena(scene,stage,low?'low':'high')
   const actors=match.players.map(({id},i)=>{
     const actor=createFighter(id,low)
     // Give the second fighter a distinct palette in mirror matches.
