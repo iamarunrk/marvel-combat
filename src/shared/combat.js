@@ -93,9 +93,14 @@ function setAction(p, action, length = 0) {
   p.contact = p.connected = false
 }
 
+const horizontal = mask => Number(!!(mask & B.right)) - Number(!!(mask & B.left))
+
 function capture(p, mask) {
   const edges = mask & ~p.previous
   let press = edges & (B.up | B.dash | B.light | B.kick | B.heavy | B.special | B.super)
+  // Preserve held modifiers until the buffered action can actually start.
+  if (edges & B.dash) press |= mask & (B.left | B.right)
+  if (edges & B.kick) press |= mask & B.down
   // Latch the whole chord even when down arrives second during hitstop.
   if ((mask & skillInput) === skillInput && (edges & skillInput)) press |= skillInput
   p.previous = mask
@@ -113,7 +118,7 @@ function canChain(from, to) {
 
 function decide(m, i, mask, facing) {
   const p = m.players[i]
-  const axis = Number(!!(mask & B.right)) - Number(!!(mask & B.left))
+  const axis = horizontal(mask)
   const locked = p.actionTick < p.length
   if (locked && !p.contact) return
   const low = !!(mask & B.down)
@@ -126,8 +131,8 @@ function decide(m, i, mask, facing) {
       return
     }
     if (!p.y && (p.buffer & B.dash)) {
+      p.dir = horizontal(p.buffer) || axis || p.facing
       p.buffer = 0
-      p.dir = axis || p.facing
       setAction(p, 'dash', 14)
       emit(m, 'dash', i, p.x, 0, { dir: p.dir })
       return
@@ -154,7 +159,8 @@ function decide(m, i, mask, facing) {
     if (power) p.cooldown = 85
     if (name === 'super') p.energy = 0
     if (p.y) p.aerial = true
-    p.low = low && name === 'kick' && !p.y
+    const sweep = (p.buffer & B.kick) && (p.buffer & B.down)
+    p.low = name === 'kick' && !p.y && (low || !!sweep)
     p.buffer = 0
     setAction(p, name, data.length)
     if (!normals[name]) emit(m, name, i, p.x, 1, { move: name, pulse: 0, ranged: !!data.speed })

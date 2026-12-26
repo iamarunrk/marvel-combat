@@ -350,3 +350,44 @@ test('CPU can choose every skill, avoids a short rush at range and guards incomi
   assert.equal(low.players[1].action, 'guard')
   assert.equal(low.players[1].low, true)
 })
+
+test('buffered backdash keeps its direction through whiff recovery on both sides', () => {
+  for (const side of [0, 1]) {
+    const back = side ? B.right : B.left
+    const press = (m, n, mask) => side ? run(m, n, 0, mask) : run(m, n, mask)
+    for (const hold of [false, true]) {
+      const m = createMatch('ronin', 'ronin')
+      run(m, 90)
+      press(m, 1, B.light)
+      run(m, 11)
+      press(m, 1, back | B.dash) // tick 103, five ticks before recovery
+      const saved = JSON.parse(JSON.stringify(m))
+      const [dash] = press(saved, 5, hold ? back | B.dash : 0)
+      assert.equal(dash.type, 'dash')
+      assert.equal(dash.tick, 108)
+      assert.equal(dash.dir, side ? 1 : -1)
+      assert.equal(saved.players[side].dir, dash.dir)
+    }
+  }
+})
+
+test('a one-tick sweep during jab hitstop stays low without leaking into later kicks', () => {
+  for (const hold of [false, true]) {
+    const m = createMatch('ronin', 'ronin')
+    run(m, 90)
+    run(m, 40, B.right)
+    run(m, 1, B.light)
+    run(m, 4)
+    assert.equal(m.pause, 3)
+    run(m, 1, B.down | B.kick) // tick 136
+    const [swing, hit] = run(m, 11, hold ? B.down | B.kick : 0)
+    assert.equal(swing.tick, 147)
+    assert.equal(swing.y, .35)
+    assert.equal(hit.combo, 2)
+    assert.equal(m.players[0].low, true)
+    run(m, 28)
+    const [mid] = run(m, 9, B.kick)
+    assert.equal(mid.y, 1.12)
+    assert.equal(m.players[0].low, false)
+  }
+})

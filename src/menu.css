@@ -271,3 +271,18 @@ h1 { font:400 min(3.15vw,5.45vh)/1.2 var(--headline); letter-spacing:.035em; tra
 .identity.active .player b::after { content:''; position:absolute; left:50%; top:-.58em; transform:translateX(-50%); border:.3em solid transparent; border-top:.33em solid white; }
 .cell.p1.p2 .flag.right { top:auto; bottom:-3px; }
 .mirror .hero.right img, .mirror .meter.right .avatar, .mirror .score img:last-child { filter:hue-rotate(162deg); }
+/* Keep long labels and split panels from widening the outer viewport grid. */
+#menu { grid-template-columns:minmax(0,1fr); }
+@media (max-width:359px) and (orientation:portrait) {
+  .tools { gap:4px; }
+  .control-btn span { display:none; }
+  nav button { padding-inline:.4em; font-size:14px; }
+  .level button { width:20px; }
+  .level div { min-width:59px; }
+  .tuning { gap:3px; }
+  .tuning .command { padding-inline:4px; font-size:12px; }
+  .signature { font-size:10px; }
+  .stage-thumb img { width:11vw; }
+  .stage-thumb { gap:5px; }
+  .stage-thumb strong { font-size:15px; }
+}
